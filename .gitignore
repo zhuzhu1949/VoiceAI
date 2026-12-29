@@ -1,0 +1,26 @@
+# 依赖与本地环境
+node_modules/
+asr_env/
+models/
+__pycache__/
+*.pyc
+
+# 模型、素材与隐私文件
+**/avatar/ref/
+**/portrait/references/
+**/portrait/frames/
+**/portrait/full/
+**/portrait/soft/
+**/portrait/*.blend
+**/portrait/*.gif
+**/portrait/reference.png
+**/portrait/knit.png
+
+# 录音、日志、截图、备份
+*.wav
+*.log
+*.lnk
+*.exe
+**/backup-before-*/
+**/_shots/
+**/_tmp/

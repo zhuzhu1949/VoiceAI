@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body { background: transparent; overflow: hidden; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  body { -webkit-app-region: no-drag; }
+  #capsule {
+    width: 240px; height: 62px; display: flex; align-items: center;
+    position: relative; color: #10334d; overflow: hidden;
+    /* 真折射玻璃层已提供质感，内容层只做极淡的染色，避免整体显磨砂 */
+    background: linear-gradient(180deg, rgba(210,237,252,.16), rgba(180,222,244,.10));
+    border-radius: 31px; padding-right: 10px;
+    text-shadow: 0 1px 2px rgba(255,255,255,.55), 0 0 10px rgba(255,255,255,.35);
+  }
+  #capsule::before {
+    content: ""; position: absolute; left: 40px; right: 40px; top: 4px; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.85), transparent);
+  }
+  .bars { display: flex; align-items: center; gap: 4px; width: 46px; margin-left: 26px; height: 30px; pointer-events: none; }
+  .bars i { display: block; width: 4px; height: 10px; border-radius: 2px; background: #1878b5; transition: height .08s; }
+  #status { min-width:0;overflow:hidden;text-overflow:ellipsis; margin-left: 10px; font-size: 14px; font-weight: 700; white-space: nowrap; flex: 1; letter-spacing: .3px; }
+  .btn { font-size: 18px; color: #10334d; padding: 0 7px; cursor: pointer; opacity: .8; line-height: 1; }
+  .btn:hover { opacity: 1; }
+  #panel {
+    position: absolute; width: 272px; display: none; flex-direction: column; gap: 9px;
+    left: 14px; top: 14px; padding: 14px; color: #10334d;
+    /* 与胶囊一致：让真玻璃层承担质感，内容层只做极淡染色 */
+    background: linear-gradient(180deg, rgba(210,237,252,.20), rgba(180,222,244,.14));
+    border-radius: 20px;
+    text-shadow: 0 1px 2px rgba(255,255,255,.50), 0 0 8px rgba(255,255,255,.30);
+  }
+  #panel.open { display: flex; }
+  #panel::before {
+    content: ""; position: absolute; left: 18px; right: 18px; top: 4px; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.95), transparent);
+  }
+  h4 { font-size: 14px; font-weight: 700; letter-spacing: .3px; }
+  .hint { font-size: 10.5px; color: #346486; margin-top: -4px; }
+  .row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .row label { width: 38px; flex: none; }
+  select, input[type=text], input[type=password] {
+    flex: 1; min-width: 0; height: 30px; border: 1px solid rgba(16,51,77,.18);
+    border-radius: 9px; background: rgba(255,255,255,.5); color: #10334d;
+    font-size: 12.5px; padding: 0 9px; outline: none;
+  }
+  input[type=range] { flex: 1; accent-color: #1878b5; height: 20px; }
+  #rateVal, #volVal { flex: none; width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+  .row.end { justify-content: flex-end; }
+  .row.end label { width: auto; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+  button.small {
+    border: 1px solid rgba(16,51,77,.18); border-radius: 9px;
+    background: rgba(255,255,255,.5); color: #10334d; font-size: 12px;
+    padding: 6px 14px; cursor: pointer;
+  }
+  button.small:hover { background: rgba(255,255,255,.75); }
+  #apiBox { display: none; flex-direction: column; gap: 7px; margin-top: 6px; }
+  #apiBox.open { display: flex; }
+  #apiBox .row label { width: 50px; }
+  .foot { font-size: 10.5px; color: #346486; }
+</style>
+</head>
+<body>
+<div id="capsule">
+  <div class="bars"><i></i><i></i><i></i><i></i><i></i></div>
+  <span id="status">点我说话</span>
+  <span class="btn" id="gear">⋯</span>
+  <span class="btn" id="close">×</span>
+</div>
+<div id="panel">
+  <h4>语音设置</h4>
+  <div class="hint">Ctrl+Alt+空格说话 · 指向 WorkBuddy 输入框按 Ctrl+Alt+F8 定位</div>
+  <div class="row"><label>目标</label><select id="agent"><option>WorkBuddy</option><option>Codex</option><option>ChatGPT</option><option>复制</option></select></div>
+  <div class="row"><label>音色</label><select id="style"></select></div>
+  <div class="row"><label>语速</label><input id="rate" type="range" min="0.8" max="1.2" step="0.05" value="1"><span id="rateVal">1.00</span></div>
+  <div class="row"><label>音量</label><input id="volume" type="range" min="0" max="100" step="1" value="100"><span id="volVal">100</span></div>
+  <div class="row end"><label style="margin-right:auto"><input id="muted" type="checkbox"> 静音</label><button class="small" id="testBtn">试听</button></div>
+  <div class="row end"><label style="margin-right:auto"><input id="autoSend" type="checkbox"> 自动发送</label></div>
+  <div class="row end"><label><input type="checkbox" id="relay"> 整理后转述</label><label><input type="checkbox" id="review"> 每次核对</label></div>
+  <div class="row end"><label><input id="continuous" type="checkbox"> 连续对话 18 秒</label></div><div class="foot">Codex 独立只读问答 · 关闭自动发送仅复制</div><div id="details" style="font-size:12px;max-height:68px;overflow:auto;user-select:text;overflow-wrap:anywhere">识别和回复将在这里显示</div>
+</div>
+<script src="renderer.js"></script>
+</body>
+</html>
