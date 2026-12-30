@@ -19,11 +19,15 @@ class Motion:
         self.mouth=0.
         self.accent=-100.
         self.loud=False
+        self.next_nod=0.
+        self.nod=0.
         self.phase=self.r.random()*6.28
     def frame(self,mode,now,elapsed,audio):
         if self.start is None or now-self.prev>.65:
             self.start=self.prev=now
-            self.next_blink=now+self.r.uniform(1.3,3.5)
+            self.next_blink=now+self.r.uniform(1.1,2.7)
+            self.next_nod=now+self.r.uniform(2.3,3.7)
+            self.nod=now-2.
             self.head=2.;self.mouth=0.;self.loud=False
         dt=clamp(now-self.prev,.001,.15)
         self.prev=now
@@ -46,15 +50,19 @@ class Motion:
         self.mouth+=(target-self.mouth)*(1-math.exp(-dt/(.041 if target>self.mouth else .061)))
         if mode=='listen':self.mouth=0.
         drift=.48*math.sin(1.28*t+self.phase)+.24*math.sin(.72*t+.4)
+        if now>=self.next_nod:
+            self.nod=now
+            self.next_nod=now+self.r.uniform(2.7,5.1)
+        drift+=.14*math.sin(t*2.84+self.phase)
         if mode=='listen':
-            intent=.69*pulse(elapsed-.32,.33,.63)+.33*pulse(elapsed-4.2,.5,.8)
+            intent=1.04*pulse(elapsed-.22,.24,.57)+.83*pulse(now-self.nod,.26,.58)-.22*pulse(now-self.nod-.62,.28,.46)
         else:
-            intent=.49*pulse(now-self.accent,.18,.35)
+            intent=.88*pulse(now-self.accent,.17,.36)-.24*pulse(now-self.accent-.41,.20,.31)
             if mode=='report':intent+=1.23*pulse(elapsed,.28,.52)-.26*pulse(elapsed-.61,.28,.56)
         self.head+=(2+drift+intent-self.head)*(1-math.exp(-dt/.106))
         age=now-self.next_blink
         if age>=.20:
-            self.next_blink=now+self.r.uniform(2.65,5.65)
+            self.next_blink=now+self.r.uniform(2.25,4.85)
             age=-1
         lid=('b' if .048<=age<.116 else 'h') if 0<=age<.2 else ''
         return mode,round(clamp(self.head,0,4)*16)*4,round(self.mouth*16)*4,lid

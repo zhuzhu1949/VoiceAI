@@ -19,6 +19,10 @@
 ├── gesture.py           形象动作调度（由音量包络与交互阶段驱动）
 ├── nanami_view.py       形象窗口渲染（透明帧 + CPU 混合 DLL）
 ├── conversations.py     Codex 会话标题匹配与跳转
+├── voice_plan.py        本地指令解析（打开应用/网页、切换模型、交办任务）
+├── local_actions.py     本机操作白名单（浏览器打开网址、模型菜单匹配）
+├── task_memory.py       任务主题记忆（按需读会话特征匹配历史任务）
+├── 语音交互指南.md      口语指令与处理对照表
 ├── announce.py          进度播报
 ├── progress.py          进度跟踪
 ├── selfcheck.py         静默自检（--asr 使用示例录音）
@@ -40,7 +44,16 @@ docs/                    周报、实测记录、协议草案与形象设计说�
 4. 旧版玻璃胶囊：`electron/start.cmd`（需先 `npm install` 安装 electron）。
 5. 形象窗口：`portrait/studio.py` 需在 Blender 5.3 后台运行重建；运行时只需要生成好的透明帧和 `nanami_mix.dll`（由 `mix.c` 编译）。
 
-详细功能、语音指令、投递规则见 [悬浮助手/README.md](悬浮助手/README.md) 与 [悬浮助手/语音代发说明.md](悬浮助手/语音代发说明.md)。
+详细功能、语音指令、投递规则见 [悬浮助手/README.md](悬浮助手/README.md)、[悬浮助手/语音交互指南.md](悬浮助手/语音交互指南.md) 与 [悬浮助手/语音代发说明.md](悬浮助手/语音代发说明.md)。
+
+## 近期更新（2026-12-30）
+
+- **本机操作**：新增 `voice_plan.py` 与 `local_actions.py`，支持「打开计算器 / 用 Chrome 打开 GitHub / 在 Codex 里选择某个模型 / 打开 Codex 然后去某个聊天」等说法；只匹配完整命令，网页仅接受公开域名的简单路径，不执行口述脚本或带账号、查询参数的链接。
+- **任务主题记忆**：`task_memory.py` 按需读取已索引会话末尾近期用户消息，提取短语特征匹配「让他继续优化虚拟形象动作」这类指代；只在内存中保留特征，不落库。
+- **本地问答**：`voice_plan.local_answer` 覆盖简单算术、日期星期、聊天内记忆（如「我喜欢什么」），其余明确交办或提示可问 Codex。
+- **自动路由**：右键菜单改为「自动判断 · 本机操作 / 对话 / 转达」，不再手动选择接收方；Codex 窗口按包族名识别，支持从开始菜单唤起。
+- **动作**：`gesture.py` 增加随机点头与重音点头，眨眼频率略调高，语速驱动更跟手。
+- 新增测试：`test_actions.py`、`test_autopilot.py`、`test_context.py`、`test_local_dialog.py`（全部使用 mock，不发送真实消息）。
 
 ## 文档与进度
 

@@ -58,18 +58,10 @@ def close():
 def menu(event):
     cfg=b.config()
     m=tk.Menu(app,tearoff=False,font=(font,10))
-    names={'ChatGPT':'Codex 桌面 · 可执行任务','Codex':'Codex 独立问答 · 不执行任务'}
-    for a in b.AGENTS:
-        m.add_command(label=('✓  ' if cfg['agent']==a else '    ')+names.get(a,a),command=lambda a=a:change('agent',a))
+    m.add_command(label='自动判断 · 本机操作 / 对话 / 转达',state='disabled')
     m.add_separator()
     m.add_command(label=('✓  ' if portrait.enabled else '    ')+'语音形象 · Nanami',command=toggle_portrait)
-    looks=tk.Menu(m,tearoff=False,font=(font,10))
-    for key,title_text in [('full','全身 · 蓝缎带'),('soft','轻动漫 · 柔光'),('real','写实 · 原版')]:
-        looks.add_command(label=('✓  ' if portrait.look==key else '    ')+title_text,command=lambda k=key:choose_look(k))
-    m.add_cascade(label='形象风格',menu=looks)
-    if portrait.look=='full':
-        m.add_command(label=('✓  ' if portrait.pinned else '    ')+'待机时显示全身',command=portrait.pin)
-        m.add_command(label='抬手比耶',command=lambda:choose_look('full'))
+    m.add_command(label='预览二维形象 · 奈奈美',command=lambda:choose_look('nami'))
     for key,text in [('report_voice','任务进度语音'),('natural','自然插话（试用）'),('patient','长停顿 2.2 秒'),('wake_word','语音唤醒 · Nanami'),('continuous','连续对话 18 秒'),('auto_send','自动发送'),('relay','整理后转述'),('always_review','每次发送前核对'),('muted','助手静音')]:
         m.add_command(label=('✓  ' if cfg[key] else '    ')+text,command=lambda k=key:change(k,not cfg[k]))
     m.add_command(label='查看本轮文字',command=details)
@@ -102,7 +94,7 @@ def release(e):
 def refresh():
     s=b.request('/state',None)
     refresh.state=s
-    canvas.itemconfig(title,text=(b.dispatch.label(s.get('destination') or agent) if auto else '只复制')+'  ·  '+('录音中' if s['recording'] else (s.get('detail') or 'VoiceBridge')[:13]))
+    canvas.itemconfig(title,text=(b.dispatch.label(s.get('destination') or '自动判断') if auto else '只复制')+'  ·  '+('录音中' if s['recording'] else (s.get('detail') or 'VoiceBridge')[:13]))
     task=s.get('progress') or ''
     if task and (not s['busy'] or s['following']):
         canvas.itemconfig(title,text=(s.get('update') or task)[:19])

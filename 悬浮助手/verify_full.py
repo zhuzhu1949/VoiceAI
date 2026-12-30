@@ -8,7 +8,7 @@ class App:
  def winfo_screenheight(self):return 50000
 root=Path(__file__).parent/'portrait'/'full'
 with patch('time.monotonic',return_value=100.) as clock:
- p=Portrait(App(),Path('fake'));p.look='full';p.motion=Motion(46)
+ p=Portrait(App(),Path('fake'));p.look='full';p.pinned=False;p.tick({});assert not p.layer;p.pinned=True;p.motion=Motion(46)
  layer=Layer(root/'frames')
  assert layer.mix
  files=list((root/'frames').glob('*.png'))
@@ -40,4 +40,10 @@ with patch('time.monotonic',return_value=100.) as clock:
  clock.return_value+=8;p.tick({});assert len(p.layer.cache)==1
  p.tick(dict(standby=True));clock.return_value+=.4;p.tick(dict(standby=True))
  assert not p.layer
+ p.pinned=False
+ clock.return_value+=2;p.tick({});assert not p.layer
+ p.tick({'recording':True});assert p.layer.last
+ clock.return_value+=.5;p.tick({});clock.return_value+=.25;p.tick({})
+ assert not p.layer.last
+ clock.return_value+=7;p.tick({});assert p.layer is None
  print('OK 120 assets, lift, idle cache and standby')

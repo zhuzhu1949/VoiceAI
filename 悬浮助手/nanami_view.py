@@ -18,12 +18,11 @@ class Data(C.Structure):
 class Layer:
     def __init__(self,folder):
         self.folder=folder
-        full=folder.parent.name=='full'
-        self.width,self.height=(192,400) if full else (244,244)
+        self.width,self.height=244,244
         self.mix=None
         try:
-            lib=C.CDLL(str(Path(__file__).with_name('nanami_full.dll' if full else 'nanami_mix.dll')))
-            self.mix=lib.mix_full if full else lib.mix
+            lib=C.CDLL(str(Path(__file__).with_name('nanami_mix.dll')))
+            self.mix=lib.mix
             self.mix.argtypes=[P,P,P,P,P,C.c_int,C.c_int]
             self.mix.restype=None
         except (OSError,AttributeError):pass
@@ -106,31 +105,12 @@ class Portrait:
         self.fade=None
         self.appear=0
         self.preview=0
-        self.pinned=not (self.root/'hide-idle.flag').exists()
-        self.lift=0.
         self.last_time=0
-        self.demo=0
-        try:self.look=self.pref.read_text('ascii').strip()
-
-        except OSError:self.look='soft'
-        if self.look not in ('real','soft','full'):self.look='soft'
-    def pin(self):
-        flag=self.root/'hide-idle.flag'
-        if self.pinned:flag.touch()
-        else:flag.unlink(missing_ok=True)
-        self.pinned=not self.pinned
-    def wave(self):
-        self.demo=time.monotonic()+2.55
+        self.look='nami'
     def choose(self,look):
-        if look not in ('real','soft','full'):raise ValueError(look)
-        self.pref.write_text(look,'ascii')
         self.close()
-        self.look=look
         self.preview=time.monotonic()+2.5
-        if look=='full':self.wave()
     def interval(self):
-        if self.look=='full' and 0<self.lift<1:return 34
-        if self.mode=='idle':return 120
         if self.fade is not None:return 34
         if not self.mode:return 120
         if self.motion.next_blink is not None and time.monotonic()>=self.motion.next_blink-.095:return 26
@@ -149,23 +129,17 @@ class Portrait:
         if not self.enabled:
             self.close();return
         audio=self.read()
-        full=self.look=='full'
-        dt=min(.075,max(0,now-self.last_time))
-        self.last_time=now
-        if full and state.get('standby') and state.get('busy'):self.demo=self.preview=0
         if audio or state.get('greeting'):
             job=audio.get('job','hello')
             if job!=self.job:
                 self.job=job
                 self.started=now-min(1,max(0,time.time()-(self.stamp or 0)/1e9))
                 self.mode='report' if (state.get('progress')=='任务进展' or audio.get('text','').startswith(('进度更新','进度汇报','目前已经'))) else 'talk'
-        elif full and now<self.demo and not state.get('recording'):
-            self.mode='report';self.job=None;self.started=self.demo-2.55
-        elif state.get('recording') or now<self.preview:
+        elif state.get('recording') or now<self.preview or (state.get('busy') and not state.get('standby') and self.layer and now<self.until):
+            # Keep the same pose through the short ASR / action gap, without spinning while idle.
+
             if self.mode!='listen':self.started=now
             self.job=None;self.mode='listen'
-        elif full and ((self.pinned and not state.get('standby')) or self.lift>0):
-            self.mode='idle';self.job=None
         else:
             self.job=None;self.mode=''
             if self.layer:
@@ -181,37 +155,17 @@ class Portrait:
                 self.layer.hide()
                 if now>self.until:self.close()
             return
-        if self.mode!='idle':self.until=now+6
-        if not self.layer:self.layer=Layer((self.root/self.look if self.look in ('soft','full') else self.root)/'frames')
+        if audio or state.get('recording') or now<self.preview or state.get('greeting'):self.until=now+2.8
+        if not self.layer:self.layer=Layer(self.root/'nami'/'frames')
         t=max(0,now-self.started)
         if not self.layer.last:self.appear=now
         self.fade=None
-        if full:
-            up=(self.mode=='report' and t<2.28) or bool(state.get('greeting'))
-            self.lift=min(1.,self.lift+dt/.59) if up else max(0.,self.lift-dt/.57)
-            if 0<self.lift<1:
-                key='lift'+str(round(14*self.lift*self.lift*(3-2*self.lift)))
-            elif self.mode=='idle':
-                key='listen20'
-                if now>self.until and self.layer.last and self.layer.last[0]==key:
-                    for name in tuple(self.layer.cache):
-                        if name!=key:G.DeleteObject(self.layer.cache.pop(name)[0])
-            else:
-                kind='report' if self.lift==1 else 'talk' if self.mode=='report' else self.mode
-                key=self.motion.frame(kind,now,t,audio)
-                if now<self.demo and not audio:key=key[0],key[1],0,key[3]
-        else:key=self.motion.frame(self.mode,now,t,audio)
+        key=self.motion.frame(self.mode,now,t,audio)
         opacity=round(255*min(1,.38+(now-self.appear)*5))
-        if full:
-            x=max(0,min(self.app.winfo_screenwidth()-192,self.app.winfo_rootx()+53))
-            y=self.app.winfo_rooty()
-            bottom=self.app.winfo_screenheight()-400
-            self.layer.show(key,x,max(0,min(bottom,y-394 if y>=394 else y+62)),opacity)
-            return
         x=self.app.winfo_rootx()+27;y=self.app.winfo_rooty()
         x=max(0,min(self.app.winfo_screenwidth()-244,x))
         self.layer.show(key,x,y-242 if y>=242 else y+62,opacity)
     def close(self):
         if self.layer:self.layer.close();self.layer=None
-        self.mode='';self.job=None;self.fade=None;self.lift=0;self.demo=0
+        self.mode='';self.job=None;self.fade=None
 

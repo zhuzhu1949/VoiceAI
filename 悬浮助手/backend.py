@@ -1,3 +1,5 @@
+import task_memory as tm
+import local_actions as la
 """Private stdio bridge: one request per line, one microphone owner."""
 import ctypes as ct
 from ctypes import wintypes as wt
@@ -5,7 +7,7 @@ import json,os,sys,time,threading,subprocess as sp,shutil,re,statistics
 from pathlib import Path
 import float_voice as fv
 from dictation import prepare,relay
-import conversations,dialog,intent_gate,dispatch
+import conversations,dialog,intent_gate,dispatch,voice_plan
 from recipient import Context
 from live_mic import LiveMic
 from concurrent.futures import ThreadPoolExecutor
@@ -322,9 +324,27 @@ def bind(focused=False):
     POINT=dict(h=h,x=pos.x-r.left,y=pos.y-r.top,w=r.right-r.left,height=r.bottom-r.top)
     return True
 
+def model_action(app,name,query=False):
+    if desktop('',app,'activate')!='已切换':return '未确认应用前台，模型没改'
+    try:
+        cmd=[str(ROOT/'Delivery.exe'),app,'listmodels' if query else 'model']
+        code=exchange(spawn(cmd,stdin=sp.PIPE),json.dumps({'text':name}).encode(),9)
+    except TimeoutError:return '模型菜单响应超时，未确认切换'
+    if query:
+        if code and all(re.fullmatch(r'[\w. +\-]{1,42}',x) and re.search(r'GPT|Flash|Astra|Claude|Gemini|Qwen|DeepSeek|Kimi|自动|Auto',x,re.I) for x in code.split('|')):
+            return '可选模型有'+code.replace('|','、')
+        return '没有读到可选模型'
+    return {'selected':'已确认当前模型是'+name,'unknown':'没有唯一匹配的模型，没有切换','nopicker':'未定位模型菜单','nooptions':'没有读到模型列表'}.get(code,'未能确认模型，未发送任务')
+
+def launch_local(app):
+    code=exchange(spawn([str(ROOT/'Delivery.exe'),'Local','launch'],stdin=sp.PIPE),json.dumps(dict(text=app)).encode(),10)
+    return {'requested':'已请求打开'+app,'missing':'开始菜单里没找到'+app,'ambiguous':'有多个同名应用，未打开'}.get(code,'无法打开'+app)
+
 def desktop(text,target,mode='send',point=None,route=''):
     cmd=[str(ROOT/'Delivery.exe'),target,mode]
     code=exchange(spawn(cmd,stdin=sp.PIPE),json.dumps(dict(text=text,point=point or POINT,route=route,threadId=conversations.thread_id(route) if target=='ChatGPT' else '')).encode(),34 if mode=="activate" or route else 14)
+    if mode=='activate' and target=='ChatGPT':
+        return {'ready':'已切换','unregistered':'开始菜单里没找到 Codex','nofocus':'Codex 未切到前台'}.get(code,'未确认 Codex 窗口')
     if mode=='title':return code if code not in ('missing','unverified','focus','unavailable','editor','ready') else ''
     if mode=='titles':return json.loads(code) if code.startswith('[') else []
     if mode in ('open','activate'):return '已切换' if code=='ready' else '未确认会话'
@@ -369,6 +389,9 @@ def greet(cfg):
 
 def run(cfg,test=False):
     cfg=dict(cfg)
+    # Migrate the legacy read-only menu choice without changing stored preferences.
+    if cfg['agent'] in ('Codex','WorkBuddy','ChatGPT'):
+        cfg['agent']=focus.agent if focus.agent in ('WorkBuddy','ChatGPT') and 0<=time.monotonic()-focus.at<1800 else 'ChatGPT'
     cfg['_context']=Context()
     try:
         if wake_listener and not wake_listener.released.wait(2):
@@ -466,6 +489,7 @@ def deliver(cfg,target,route,raw,text,confirmed):
         cfg.pop('_point',None)
         cfg['_route']=route if route not in ('@new','@blank') else ''
         if target=='ChatGPT':progress.follow(text,route)
+        if result=='已提交，等回复':tm.topics.remember(target,route,raw)
         focus.set(target,route,progress.serial if target=='ChatGPT' else None)
         return 'follow'
     # Only failures known to precede paste/Enter may be retried by voice.
@@ -552,11 +576,103 @@ def _turn(cfg,test=False):
                     say('最新进展是，'+note[:60]+'。',cfg)
                 else:say('这轮'+(progress.label or '还没有收到进度更新')+'。',cfg)
             return 'follow'
+        if '_draft' in cfg and re.match(voice_plan.PREFIX+r'(?:打开|启动|开启|运行|进入)',cfg['_draft'],re.I) and not re.match('重新说|重来|我重新说',raw):
+            text=raw=cfg.pop('_draft')+raw
+            command=re.sub(r'[，,。！!？?\s]','',raw)
+        operation=la.action(raw,cfg.get('_last_url',''))
+        selection=cfg.pop('_model_options',None)
+        if selection and not operation:
+            app,options=selection
+            n=re.fullmatch(r'(?:就|那就|帮我)?(?:选|切到|用|换成|改成|选择)?第?([一二三四五六七八九1-9])个(?:吧)?',command)
+            key=la.model_key(command)
+            hits=[x for x in options if la.model_key(x)==key]
+            if n:
+                i=int(n[1])-1 if n[1].isdigit() else '一二三四五六七八九'.index(n[1])
+                operation=('model',app,options[i]) if i<len(options) else ('invalid','','')
+            elif len(hits)==1:operation=('model',app,hits[0])
+        waiting_web=cfg.pop('_web_browser',None)
+        if not operation and waiting_web and la.weburl(raw):operation=('web',waiting_web,la.weburl(raw))
+        if operation:
+            verb,app,value=operation
+            status('正在处理本机操作',routing='本机操作',destination='本机',recording=False)
+            if STATE.get('uncertain'):
+                status('没听清网址或模型，请再说一遍')
+                return 'follow'
+            if verb=='web':
+                if not value:
+                    cfg['_web_browser']=app
+                    status('想打开哪个网站？请说网站名或域名')
+                else:
+                    message=la.open_page(app,value)
+                    if message.startswith('已请求'):cfg['_last_url']=value
+                    status(message)
+            elif verb=='invalid':status('请单独说应用和模型名，未发送任务')
+            else:
+                response=model_action(app,value,verb=='models')
+                if response.startswith('可选模型有'):cfg['_model_options']=(app,response[5:].split('、'))
+                status(response,answer=response,expires=time.monotonic()+90)
+            return 'follow'
+        pending_speech=dialog.state(raw) in ('hold','thinking')
+        plan=None if pending_speech else voice_plan.plan(raw)
+        if not pending_speech and not plan and re.match(voice_plan.PREFIX+r'(?:打开|启动|开启|运行|调出|唤起|切到|切换到|进入)',command,re.I) and not any(conversations.route(raw)[::2]):
+            status('没有匹配到应用，未执行')
+            return 'follow'
+        if plan and plan.kind in ('deny','unknown','explain'):
+            status({'deny':'没有打开，也没有发送','unknown':'没认准应用或后续操作，未执行','explain':'请直接说打开软件名称'}[plan.kind])
+            return 'follow'
+        if plan and plan.kind in ('launch','navigate'):
+            app=plan.app
+            with LOCK:STATE.update(destination='本机操作',routing='本机启动 · '+dispatch.label(app),recording=False)
+            status('正在打开'+dispatch.label(app))
+            if app not in ('ChatGPT','WorkBuddy'):
+                status(launch_local(app))
+                return 'follow'
+            result=desktop('',app,'activate')
+            if result!='已切换':
+                status(result if result in ('开始菜单里没找到 Codex','Codex 未切到前台') else '未确认'+dispatch.label(app)+'窗口')
+                return 'follow'
+            for key in ('_await_agent','_task_next','_clarify','_continue_request','_after_send','_route','_retry'):
+                cfg.pop(key,None)
+            cfg['agent']=app
+            if app!=focus.agent:focus.set(app,'')
+            if plan.kind=='launch':
+                status('已打开 Codex' if app=='ChatGPT' else '已打开 WorkBuddy')
+                return 'follow'
+            if not cfg.get('auto_send') or not cfg.get('relay',True) or cfg.get('_confirm') or '_draft' in cfg:
+                status('窗口已打开，后续操作未执行')
+                return 'follow'
+            text=raw=plan.body
+            command=re.sub(r'[，,。！!？?\s]','',raw)
+            if not any(conversations.route(raw)[::2]):
+                if not re.match('继续|接着|帮我|检查|修复|写|优化|修改|测试',raw):
+                    status('请说目标聊天名')
+                    return 'follow'
+                plan=voice_plan.Plan('task',app,raw)
+        if plan and plan.kind=='ask' and (not cfg.get('auto_send') or cfg['agent']=='复制'):
+            status('自动发送已关闭，未提问')
+            return 'follow'
+        if plan and plan.kind=='ask':
+            status('正在问 Codex',destination='Codex 只读问答',routing='明确请求问答',recording=False)
+            answer=chat_answer(plan.body,cfg)
+            status('已收到回复',answer=answer,expires=time.monotonic()+90)
+            if not cfg.get('muted'):say(answer,cfg)
+            return 'follow'
         confirmed=answer_me=False
+        if cfg.get('_pick_task') and not cfg.get('_confirm'):cfg.pop('_pick_task',None)
+        if cfg.pop('_pick_task',False) and cfg.get('_confirm'):
+            picked,_,err=conversations.route('打开'+raw.strip('，。 ' )+'聊天')
+            if err or not picked or picked.startswith('@'):
+                status('没有确认目标，任务未发')
+                cfg['_pick_task']=True
+                return 'follow'
+            cfg['_pending_dest']=('ChatGPT',picked)
+            command=raw=text='确认发送'
         explicit=False
         selected=''
         selected_route=None
         env=dispatch.parse(raw) if cfg.get('relay',True) and cfg['agent']!='复制' else None
+        if plan and plan.kind=='task' and not env and cfg['agent']!='复制' and cfg.get('relay',True):
+            env=dispatch.parse('让'+plan.app+'，'+plan.body)
         if env and env.issue:
             if env.issue=='cancel':
                 for k in ('_confirm','_pending_dest','_await_agent','_draft','_retry','_task_next'):cfg.pop(k,None)
@@ -602,6 +718,37 @@ def _turn(cfg,test=False):
             waiting=cfg.pop('_await_agent')
             if not dialog.intent(command) and not conversations.resume_request(raw) and not re.match('你觉得|我在问你|为什么没|你怎么|你有没有',command):
                 env=dispatch.Envelope(waiting,text)
+        # Match an action to recent tasks only after control, pause and cancellation handling.
+        topic=None
+        if cfg.get('auto_send') and cfg.get('relay') and cfg['agent']!='复制' and not pending_speech and not any(cfg.get(k) for k in ('_draft','_confirm','_clarify','_await_agent')):
+            body='' if conversations.resume_request(raw) else tm.intention(raw,env)
+            who=env.agent if env else ''
+            if body and who!='WorkBuddy' and not re.search('WorkBuddy',raw,re.I) and not any(conversations.route(body)[::2]):
+                prior=focus.resolve(progress) if who=='last' or body!=raw or re.search('继续|接着|上次|刚才',body) else None
+                if who=='last' and focus.agent=='WorkBuddy':
+                    prior=None
+                elif not cfg.get('_route') or who in ('ChatGPT','last') or (body!=raw.strip(' ，。!！') and cfg.get('_route')!='@blank'):
+                    topic=tm.topics.match(body)
+                if topic and not topic.agent:
+                    cfg['_confirm']=body
+                    cfg['_pending_dest']=('','')
+                    status('有几个任务相似，请说目标聊天名',detail=body)
+                    cfg['_pick_task']=True
+                    return 'follow'
+                if topic and (who or body!=raw.strip(' ，。!！') or not cfg.get('_chat') or re.search('继续|接着|优化|修改',body)):
+                    env=dispatch.Envelope('ChatGPT',body)
+                    selected_route=topic.title
+                elif prior and not cfg.get('_route') and (who=='last' or re.search('继续|接着|上次|刚才',body)) and not re.search('新建|新聊天|新任务',body):
+                    env=dispatch.Envelope(prior[0],body)
+                    selected_route=prior[1]
+                elif not env and not topic and body!=raw.strip(' ，。!！') and re.match(r'^(?:让|请|叫|指挥|帮我让)',raw):
+                    if not prior:
+                        cfg['_confirm']=body
+                        cfg['_pending_dest']=('','')
+                        status('没有确定上个任务，请说接收方',detail=body)
+                        return 'follow'
+                    selected_route=prior[1]
+                    env=dispatch.Envelope(prior[0],body)
         if env and env.body and '_draft' not in cfg:
             selected=env.agent or cfg['agent']
             if selected=='last':
@@ -613,7 +760,7 @@ def _turn(cfg,test=False):
                     status('发给谁？请说接收方',detail=env.body)
                     return 'follow'
             if selected=='Codex':selected='ChatGPT'
-            if selected!=cfg['agent']:selected_route=''
+            if selected!=cfg['agent'] and selected_route is None:selected_route=''
             if selected=='WorkBuddy' and re.search(r'(?:新开|新建|切换到|切到|进入|打开|去).{0,22}(?:聊天|会话|对话|任务页)',env.body):
                 status('未核实 WorkBuddy 聊天，未发送')
                 return 'follow'
@@ -627,16 +774,6 @@ def _turn(cfg,test=False):
 
         nav=conversations.resume_request(raw) if not explicit and cfg.get('auto_send') and cfg['agent']!='复制' else ''
         recovered=None
-        if re.fullmatch(r'(?:请|你|帮我|给我|现在|把|先)*(?:(?:打开|启动|切到|进入)(?:一下)?(?:桌面上的)?WorkBuddy(?:AI)?|WorkBuddy打开)(?:吧|一下)?',conversations.normalize(command),re.I):
-            status('正在打开 WorkBuddy')
-            result=desktop('','WorkBuddy','activate')
-            if result=='已切换':
-                cfg['agent']='WorkBuddy'
-                cfg.pop('_route',None)
-                focus.set('WorkBuddy','')
-                status('已打开 WorkBuddy')
-            else:status('未确认 WorkBuddy 窗口')
-            return 'follow'
         if re.search('WorkBuddy',command,re.I) and re.search(r'(?:开|新建|切到|切换|跳转|进入|回到).{0,20}(?:聊天|会话|任务|对话)',command) and not re.match('告诉|让|原话|问',command):
             status('暂时无法核实 WorkBuddy 的聊天，未发送')
             return 'follow'
@@ -752,11 +889,18 @@ def _turn(cfg,test=False):
         ctx=cfg['_context']
         if not action and not intent and not answer_me and cfg['agent']!='复制' and cfg.get('auto_send') and cfg.get('relay',True):
             action=any(conversations.route(raw)[::2])
+        if not explicit and not action and not intent and not answer_me and not confirmed and not cfg.get('_task_next') and not cfg.get('_clarify') and not cfg.get('_after_send') and not cfg.get('_route') and cfg['agent']!='复制':
+            if not re.match(r'^(?:帮我|请|给我|麻烦|你)*(?:继续|接着|去|切到|新建|修复|优化|检查|执行|写|修改|测试|处理|开发|排查|完成|整理|帮忙|把|将|运行|分析|代发|发给|告诉|让|转交|转给|交给|原话|Codex|ChatGPT|WorkBuddy)',command,re.I):
+                answer_me=True
+        if not explicit and not intent and not confirmed and not action and not cfg.get('_task_next') and not cfg.get('_confirm'):
+            if re.search('你觉得|你认为|你怎么看|你是不是|你会不会|我想知道|为什么|怎么没',command):
+                answer_me=True
         if intent or answer_me:
             role,reason='assistant','明确对助手说话'
         else:
             decision=ctx.decide(raw,cfg,action=action,confirmed=confirmed,uncertain=STATE.get('uncertain',False))
             role,reason=decision.role,decision.why
+            if topic and selected_route==topic.title:reason='近期任务匹配 · '+conversations.spoken_title(topic.title)
         with LOCK:STATE['routing']={'assistant':'助手回答','task':'任务处理','clarify':'等待确认'}[role]+' · '+reason
         action=role=='task'
         if role=='clarify':cfg['_task_next']=True
@@ -789,44 +933,16 @@ def _turn(cfg,test=False):
                 answer='好呀，想聊点什么？'
             elif intent:answer=intent
             else:
-                status('聊天中，正在想…',recording=False)
                 history=cfg.setdefault('_history',[])
-                context='你是奈奈米。以下仅为对话，不执行电脑操作。'
-                if cfg.get('_after_send'):
-                    context+='此前用户把任务交给了'+cfg['agent']+'。你没有读取对方的完整结果，信息不足时请说清并询问，不要编造结果。'
-                context+=json.dumps(history[-3:],ensure_ascii=False)+'\n本轮：'+text
-                answer=chat_answer(context,cfg)
+                answer=voice_plan.local_answer(text,cfg)
                 history.append([text[:400],answer[:400]])
                 del history[:-3]
                 ctx.remember('assistant',text if answer_me else text+' '+answer[:96],chosen=answer_me)
-            status('聊天中' if cfg.get('_chat') else '直接回答',answer=answer,original=raw,destination='Nanami',kind='对话',detail='',recording=False,expires=time.monotonic()+90)
+            status('聊天中' if cfg.get('_chat') else '直接回答',answer=answer,original=raw,destination='Nanami 本机',kind='对话',detail='',recording=False,expires=time.monotonic()+90)
             if not cfg.get('muted'):say(answer,cfg)
             return 'follow'
         target=selected or cfg['agent']
         route=''
-        launch=re.match(r'^(?:(?:麻烦|请|帮|给|替|你|我|先|现在|一下|把|将|[，, ])*)(?:(?:启动|开启|打开|运行|进入|切到|切换到)(?:一下)?(?:桌面版)?(?:Codex|ChatGPT)|(?:Codex|ChatGPT)(?:给我|帮我)?(?:打开|启动))(?:客户端|桌面版|应用|软件)?(?:一下)?(?:吧|呀|啊)?',normalized,re.I)
-        if launch and target!='复制':
-            rest=normalized[launch.end():].lstrip('，,。 ：:')
-            if rest in ('好吗','可以吗','行吗','好不好','行不行','嘛','吗'):rest=''
-            if rest and not re.match('(?:然后|并|继续|去|打开|切到|进入|新对话|毕设|示例)',rest):
-                status('请先说打开 Codex')
-                return
-            status('正在打开 Codex')
-            if desktop('','ChatGPT','activate')!='已切换':
-                status('未确认 Codex 窗口')
-                return
-            cfg['agent']=target='ChatGPT'
-            cfg.pop('_route',None)
-            cfg.pop('_after_send',None)
-            rest=re.sub(r'^(?:然后|并且|并|[，, ])+','',rest)
-            if not rest:
-                status('已打开 Codex')
-                return 'follow'
-            raw=text=rest
-            if not conversations.route(raw)[0]:
-                status('请说目标聊天名')
-                cfg['_clarify']=True
-                return 'follow'
         if cfg['auto_send'] and target!='复制' and not cfg.get('relay',True) and any(conversations.route(raw)[::2]):
             status('请开启整理后转述')
             return
@@ -907,8 +1023,7 @@ def _turn(cfg,test=False):
         if not cfg['auto_send'] or target=='复制':
             status('已复制' if clip_copy(text) else '复制失败')
         elif target=='Codex':
-            status('Codex 思考中')
-            answer=chat_answer(text,cfg)
+            answer=voice_plan.local_answer(raw,cfg)
             status('已收到回复',agent_ms=round((time.monotonic()-start)*1000),answer=answer,expires=time.monotonic()+90)
             status(say(answer,cfg))
             return 'follow'
@@ -988,5 +1103,8 @@ if __name__=='__main__':
         STOP.set()
         for t in threading.enumerate():
             if t is not threading.current_thread() and t.name.endswith('(run)'):t.join(2)
+
+
+
 
 

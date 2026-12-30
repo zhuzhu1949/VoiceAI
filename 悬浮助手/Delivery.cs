@@ -84,10 +84,183 @@ class Delivery {
  static bool IsFresh(string title){
     return title=="ChatGPT" || title=="新聊天" || title=="新对话" || title=="New chat" || title=="New Chat";
  }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+ static extern int GetPackageFamilyName(IntPtr process,ref uint len,System.Text.StringBuilder family);
+ [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+ [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr hwnd);
+ static bool CodexWindow(IntPtr w){
+   int pid;
+   if(w==IntPtr.Zero || !IsWindowVisible(w) || GetWindowThreadProcessId(w,out pid)==0)return false;
+   try{
+     using(var p=Process.GetProcessById(pid)){
+       var buf=new System.Text.StringBuilder(256);uint len=256;
+       return GetPackageFamilyName(p.Handle,ref len,buf)==0 &&
+              buf.ToString().Equals("OpenAI.Codex_2p2nqsd0c76g0",StringComparison.OrdinalIgnoreCase);
+     }
+   }catch(Exception){return false;}
+ }
+ static string StartId(){
+   // Shell's AppsFolder is the same registration used by Start, independent of the display name.
+   dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+   dynamic folder=shell.NameSpace("shell:AppsFolder");
+   var ids=new System.Collections.Generic.List<string>();
+   foreach(dynamic entry in folder.Items()){
+     string id=entry.Path;
+     if(id!=null && id.StartsWith("OpenAI.Codex_2p2nqsd0c76g0!",StringComparison.OrdinalIgnoreCase))ids.Add(id);
+   }
+   return ids.FirstOrDefault(x=>x.EndsWith("!App")) ?? (ids.Count==1?ids[0]:null);
+ }
+ [ComImport,Guid("2e941141-7f97-4756-ba1d-9decde894a3d"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+ interface IActivate {
+   [PreserveSig]int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)]string app,[MarshalAs(UnmanagedType.LPWStr)]string args,uint opts,out uint pid);
+ }
+ static bool ActivateId(string id){
+   try{
+     var mgr=(IActivate)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")));
+     uint pid;
+     return mgr.ActivateApplication(id,null,0,out pid)>=0;
+   }catch(Exception){return false;}
+ }
+
+ static bool StartCodex(){
+   string id=StartId();
+   if(String.IsNullOrEmpty(id))return false;
+   if(ActivateId(id))return true;
+   Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),@"shell:AppsFolder\"+id){UseShellExecute=false,CreateNoWindow=true});
+   return true;
+ }
+ static string Activate(bool force){
+   IntPtr fg=GetForegroundWindow();
+   if(!force && CodexWindow(fg) && !IsIconic(fg))return "ready";
+   var candidates=new[]{"ChatGPT","Codex"}.SelectMany(n=>Process.GetProcessesByName(n)).Select(proc=>proc.MainWindowHandle).Where(CodexWindow).Distinct().ToArray();
+   if(!force && candidates.Length==1){
+     IntPtr main=candidates[0];
+     if(IsIconic(main))ShowWindow(main,9);
+     SetForegroundWindow(main);
+     for(int i=0;i<6;i++){
+       if(GetForegroundWindow()==main && !IsIconic(main) && CodexWindow(main))return "ready";
+       Thread.Sleep(50);
+     }
+   }
+   if(!StartCodex())return "unregistered";
+   IntPtr original=GetForegroundWindow(); bool tried=false;
+   for(int i=0;i<120;i++){
+     Thread.Sleep(i<10?80:180);
+     fg=GetForegroundWindow();
+     if(i>=3 && !tried && fg==original && !CodexWindow(fg)){
+       var current=new[]{"ChatGPT","Codex"}.SelectMany(n=>Process.GetProcessesByName(n)).Select(proc=>proc.MainWindowHandle).Where(CodexWindow).Distinct().ToArray();
+       if(current.Length==1){
+         tried=true;
+         var main=current[0];
+         if(IsIconic(main))ShowWindow(main,9);
+         if(!SetForegroundWindow(main) && GetForegroundWindow()==original && CodexWindow(main)){
+           SendKeys.SendWait("%");SetForegroundWindow(main);
+         }
+       }
+     }
+     if(CodexWindow(fg)&&!IsIconic(fg))return "ready";
+   }
+   return "nofocus";
+ }
+
+ static string LaunchLocal(string key){
+   // Speech only selects a fixed application. No arbitrary path, verb or arguments.
+   string prefix;
+   switch(key){
+    case "计算器":prefix="Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";break;
+    case "记事本":prefix="Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";break;
+    case "画图":prefix="Microsoft.Paint_8wekyb3d8bbwe!App";break;
+    case "设置":prefix="windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";break;
+    case "Chrome":prefix="Chrome";break;
+    case "Edge":prefix="MSEdge";break;
+    case "QQ":prefix="QQ";break;
+    case "Word":prefix="Microsoft.Office.WINWORD.EXE.15";break;
+    case "Excel":prefix="Microsoft.Office.EXCEL.EXE.15";break;
+    case "酷狗音乐":prefix="kugou";break;
+    case "微信":case "Blender":prefix="";break;
+    default:return "unsupported";
+   }
+   dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+   dynamic folder=shell.NameSpace("shell:AppsFolder");
+   var matches=new System.Collections.Generic.List<object>();
+   foreach(dynamic item in folder.Items()){
+     string id=item.Path,name=item.Name;
+     if(String.IsNullOrEmpty(id))continue;
+     if(prefix!=""?id.Equals(prefix,StringComparison.OrdinalIgnoreCase):
+       (key=="微信"?name=="微信" && id.EndsWith(@"\Weixin.exe",StringComparison.OrdinalIgnoreCase):
+        name.StartsWith("Blender ") && id.EndsWith(@"\blender-launcher.exe",StringComparison.OrdinalIgnoreCase)))matches.Add(item);
+   }
+   if(matches.Count!=1)return matches.Count==0?"missing":"ambiguous";
+   dynamic found=matches[0];
+   found.InvokeVerb();
+   return "requested";
+ }
+
+ static string ModelKey(string value){
+   string s=value.ToLowerInvariant().Trim().Replace("点",".").Replace("阿斯特拉","astra");
+   s=System.Text.RegularExpressions.Regex.Replace(s,@"[\s_·，, \-]+","");
+   return System.Text.RegularExpressions.Regex.Replace(s,@"(极高|超高|中等|中|低|高|extra high|medium|high|low)$","");
+ }
+ static bool ModelName(string key){
+   return System.Text.RegularExpressions.Regex.IsMatch(key,@"^(?:auto$|自动$|gpt\d|o[134]|codex\d|claude|gemini|sonnet|opus|deepseek|qwen|flash|hy|混元|hunyuan|kimi|glm|doubao|minimax)");
+ }
+ static AutomationElement Picker(AutomationElement root){
+   var buttons=root.FindAll(TreeScope.Descendants,new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ComboBox))).Cast<AutomationElement>()
+    .Where(el=>{var x=el.Current;return x.IsEnabled && !x.IsOffscreen && x.Name.Length<64 && !x.ClassName.Contains("cursor-interact text") && !x.ClassName.Contains("group relative") && (ModelName(ModelKey(x.Name)) || x.Name=="选择模型") && (x.BoundingRectangle.Top>root.Current.BoundingRectangle.Top+root.Current.BoundingRectangle.Height*.55 || x.ControlType==ControlType.ComboBox);}).ToArray();
+   return buttons.Length==1?buttons[0]:null;
+ }
+ static bool Act(AutomationElement item){
+   object v;Guard();
+   if(item.TryGetCurrentPattern(InvokePattern.Pattern,out v)){((InvokePattern)v).Invoke();return true;}
+   if(item.TryGetCurrentPattern(SelectionItemPattern.Pattern,out v)){((SelectionItemPattern)v).Select();return true;}
+   if(item.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out v)){((ExpandCollapsePattern)v).Expand();return true;}
+   return false;
+ }
+ static string Pick(AutomationElement root,string name,string mode){
+   string wanted=ModelKey(name);
+   if(!ModelName(wanted))return "unknown";
+   var src=Picker(root);
+   if(src==null)return "nopicker";
+   string current=ModelKey(src.Current.Name);
+   if(current==wanted && mode!="listmodels")return "selected";
+   if(!Act(src))return "nopicker";
+   bool opened=true,sub=false;string previous=null;
+   try{
+    for(int i=0;i<10;i++){
+     Thread.Sleep(135);Guard();
+     if(!sub){
+       var choose=root.FindFirst(TreeScope.Descendants,new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.MenuItem),new PropertyCondition(AutomationElement.NameProperty,"选择模型")));
+       if(choose!=null && !choose.Current.IsOffscreen){sub=Act(choose);continue;}
+     }
+     var popup=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Menu));
+     if(popup==null)continue;
+     var opts=root.FindAll(TreeScope.Descendants,new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.MenuItem),new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.RadioButton))).Cast<AutomationElement>()
+      .Where(el=>!el.Current.IsOffscreen && el.Current.IsEnabled && el.Current.Name.Length<90 && ModelName(ModelKey(el.Current.Name))).ToArray();
+     if(opts.Length==0)continue;
+     string snapshot=String.Join("|",opts.Select(el=>el.Current.Name));
+     if(snapshot!=previous){previous=snapshot;continue;}
+     if(mode=="listmodels")return snapshot;
+     var hits=opts.Where(el=>ModelKey(el.Current.Name)==wanted).ToArray();
+     if(hits.Length!=1)return "unknown";
+     if(!Act(hits[0]))return "unknown";
+     opened=false;
+     for(int j=0;j<9;j++){Thread.Sleep(150);Guard();var after=Picker(root);if(after!=null && ModelKey(after.Current.Name)==wanted)return "selected";}
+     return "unverified";
+    }
+    return "nooptions";
+   }finally{
+    if(opened && GetForegroundWindow()==h && root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Menu))!=null){SendKeys.SendWait("{ESC}");Thread.Sleep(100);if(sub && GetForegroundWindow()==h && root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Menu))!=null)SendKeys.SendWait("{ESC}");}
+   }
+ }
+
  static string Run(string target,string mode,Input data){
+   if(target=="Local" && mode=="launch")return LaunchLocal(data.text);
    bool wb=target=="WorkBuddy";
+   if(!wb && mode=="inspect")return String.Join(",",Process.GetProcessesByName("ChatGPT").Select(proc=>proc.MainWindowHandle).Where(w=>w!=IntPtr.Zero).Select(w=>w.ToString()+":"+CodexWindow(w)));
+   if(!wb && mode=="startid")return StartId()??"unregistered";
+   if(!wb && (mode=="activate" || mode=="startmenu"))return Activate(mode=="startmenu");
    string[] names=wb?new[]{"WorkBuddyAI-app","WorkBuddyAI","CodeBuddy"}:new[]{"ChatGPT","Codex"};
-   var windows=names.SelectMany(n=>Process.GetProcessesByName(n)).Select(proc=>proc.MainWindowHandle).Where(x=>x!=IntPtr.Zero).Distinct().ToArray();
+   var windows=names.SelectMany(n=>Process.GetProcessesByName(n)).Select(proc=>proc.MainWindowHandle).Where(x=>x!=IntPtr.Zero && (wb || CodexWindow(x))).Distinct().ToArray();
    bool link=false;
    Guid id;
    bool fresh=data.route=="@new";
@@ -103,10 +276,11 @@ class Delivery {
      }
    }
    if(windows.Length==0 && (mode=="activate" || !wb && !String.IsNullOrEmpty(data.route) && data.route!="@blank")){
-     if(!link)Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),wb?@"shell:AppsFolder\WorkBuddy.WorkBuddyAI":@"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"){UseShellExecute=false,CreateNoWindow=true});
+     if(!wb && !link && !StartCodex())return "missing";
+     if(wb && !link)Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),@"shell:AppsFolder\WorkBuddy.WorkBuddyAI"){UseShellExecute=false,CreateNoWindow=true});
      for(int i=0;i<68;i++){
        Thread.Sleep(250);
-       windows=names.SelectMany(n=>Process.GetProcessesByName(n)).Select(proc=>proc.MainWindowHandle).Where(x=>x!=IntPtr.Zero).Distinct().ToArray();
+       windows=names.SelectMany(n=>Process.GetProcessesByName(n)).Select(proc=>proc.MainWindowHandle).Where(x=>x!=IntPtr.Zero && (wb || CodexWindow(x))).Distinct().ToArray();
        if(windows.Length>0)break;
      }
    }
@@ -117,14 +291,19 @@ class Delivery {
       var view=AutomationElement.FromHandle(h);
       return new JavaScriptSerializer().Serialize(view.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)).Cast<AutomationElement>().Where(e=>e.Current.ClassName.Contains("cursor-interact")&&e.Current.Name.Length>1 && e.Current.Name.Length<=120).Select(e=>e.Current.Name.Trim()).Distinct().ToArray());
    }
-   if(!wb && mode=="title")return Title(AutomationElement.FromHandle(h));
+   if(mode=="title")return Title(AutomationElement.FromHandle(h));
    if(IsIconic(h))ShowWindow(h,9);
    if(GetForegroundWindow()!=h&&!SetForegroundWindow(h)){
      SendKeys.SendWait("%"); SetForegroundWindow(h);
    }
    Thread.Sleep(180);Guard();
-   if(wb && mode=="activate")return "ready";
+   if(wb && mode=="activate"){
+     Thread.Sleep(380);
+     Guard();
+     return IsWindowVisible(h)&&!IsIconic(h)?"ready":"missing";
+   }
    var root=AutomationElement.FromHandle(h);
+   if(mode=="model"||mode=="listmodels")return Pick(root,data.text,mode);
    if(!wb && (mode=="activate" || !String.IsNullOrEmpty(data.route))){
      for(int i=0;i<30;i++){
        Guard();
@@ -202,6 +381,18 @@ class Delivery {
    Console.WriteLine(result);
  }
 }
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
